@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0e1015">
+  <meta name="referrer" content="no-referrer">
+  <title>Релей — уведомления</title>
+  <link rel="icon" href="./icon.png" type="image/png">
+  <link rel="manifest" href="./manifest.json">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0e1015; --card: #191c24; --line: #313544; --text: #f6f2e8;
+      --muted: #b7b1a3; --amber: #ffb020; --amber-ink: #221804; --mint: #8ee0cb; --danger: #ff8f7d;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); -webkit-tap-highlight-color: transparent; }
+    body { min-height: 100dvh; font: 16px/1.45 "Segoe UI", system-ui, sans-serif; display: grid; place-items: center; }
+    main {
+      width: min(440px, 100%);
+      padding: calc(20px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom));
+      display: flex; flex-direction: column; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { width: 44px; height: 44px; border-radius: 12px; }
+    .brand b { font-size: 26px; font-weight: 750; letter-spacing: -0.04em; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    h1 { margin: 0; font-size: 19px; font-weight: 700; }
+    p { margin: 0; color: var(--muted); font-size: 14px; }
+    button {
+      font: inherit; border: 0; border-radius: 12px; min-height: 50px; width: 100%; cursor: pointer;
+      background: var(--amber); color: var(--amber-ink); font-size: 17px; font-weight: 750;
+    }
+    button.secondary { background: #232733; color: var(--text); border: 1px solid var(--line); font-weight: 600; font-size: 15px; }
+    button:disabled { opacity: 0.55; cursor: default; }
+    #status { min-height: 1.4em; font-size: 14px; color: var(--muted); }
+    #status.ok { color: var(--mint); }
+    #status.err { color: var(--danger); }
+    .small { font-size: 12px; color: #8d887c; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="brand"><img src="./icon.png" alt=""><b>Релей</b></div>
+    <section class="card">
+      <h1 id="title">Уведомления при паузе</h1>
+      <p id="lead">Когда вы ставите видео на паузу на компьютере, на телефоне появится уведомление с кнопкой «Открыть плеер».</p>
+      <button id="go" type="button" hidden>Включить уведомления</button>
+      <button id="back" class="secondary" type="button" hidden>Вернуться в Релей</button>
+      <p id="status" role="status" aria-live="polite"></p>
+    </section>
+    <p class="small">Эта страница нужна только для подписки на уведомления. Само видео идёт напрямую с компьютера по Wi-Fi.</p>
+  </main>
+  <script>
+  (function () {
+    'use strict';
+    var goBtn = document.getElementById('go');
+    var backBtn = document.getElementById('back');
+    var statusEl = document.getElementById('status');
+    var titleEl = document.getElementById('title');
+    var leadEl = document.getElementById('lead');
+
+    function readParams() {
+      var out = {};
+      var sources = [location.search.replace(/^\?/, ''), location.hash.replace(/^#/, '')];
+      sources.forEach(function (src) {
+        if (!src) return;
+        var p = new URLSearchParams(src);
+        p.forEach(function (v, k) { out[k] = v; });
+      });
+      return out;
+    }
+
+    function safeBack(raw) {
+      if (!raw) return '';
+      try {
+        var u = new URL(raw);
+        if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+        return u.href;
+      } catch (e) { return ''; }
+    }
+
+    function setStatus(text, kind) {
+      statusEl.textContent = text || '';
+      statusEl.className = kind || '';
+    }
+
+    function urlBase64ToUint8Array(str) {
+      var padding = '='.repeat((4 - (str.length % 4)) % 4);
+      var base64 = (str + padding).replace(/-/g, '+').replace(/_/g, '/');
+      var raw = atob(base64);
+      var arr = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+      return arr;
+    }
+
+    function toBase64Url(text) {
+      var bytes = new TextEncoder().encode(text);
+      var bin = '';
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function sameKey(buf, expected) {
+      if (!buf) return false;
+      var a = new Uint8Array(buf);
+      if (a.length !== expected.length) return false;
+      for (var i = 0; i < a.length; i++) if (a[i] !== expected[i]) return false;
+      return true;
+    }
+
+    function returnTo(back, key, value) {
+      var target = back + (back.indexOf('#') >= 0 ? '&' : '#') + key + '=' + value;
+      location.replace(target);
+    }
+
+    var params = readParams();
+    var back = safeBack(params.back);
+    var pk = (params.pk || '').trim();
+    var action = params.action === 'unsubscribe' ? 'unsubscribe' : 'subscribe';
+
+    if (back) {
+      backBtn.hidden = false;
+      backBtn.addEventListener('click', function () { location.replace(back); });
+    }
+
+    var supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+    if (!supported) {
+      setStatus('Этот браузер не поддерживает push-уведомления. Откройте страницу в Chrome на Android.', 'err');
+      return;
+    }
+
+    async function getRegistration() {
+      await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      return navigator.serviceWorker.ready;
+    }
+
+    async function doSubscribe() {
+      goBtn.disabled = true;
+      try {
+        var key;
+        try { key = urlBase64ToUint8Array(pk); } catch (e) { throw new Error('bad-key'); }
+        if (key.length !== 65) throw new Error('bad-key');
+        if (Notification.permission === 'denied') throw new Error('denied');
+        if (Notification.permission !== 'granted') {
+          setStatus('Разрешите уведомления в появившемся окне…');
+          var perm = await Notification.requestPermission();
+          if (perm !== 'granted') throw new Error(perm === 'denied' ? 'denied' : 'dismissed');
+        }
+        setStatus('Подключаем уведомления…');
+        var reg = await getRegistration();
+        var sub = await reg.pushManager.getSubscription();
+        if (sub && !sameKey(sub.options && sub.options.applicationServerKey, key)) {
+          await sub.unsubscribe().catch(function () {});
+          sub = null;
+        }
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+        }
+        setStatus('Готово! Возвращаемся в Релей…', 'ok');
+        returnTo(back, 'push', toBase64Url(JSON.stringify(sub.toJSON())));
+      } catch (err) {
+        goBtn.disabled = false;
+        var code = err && err.message;
+        if (code === 'denied') {
+          setStatus('Уведомления заблокированы. Откройте настройки сайта в Chrome (значок слева от адреса → Разрешения → Уведомления), разрешите их и нажмите кнопку ещё раз.', 'err');
+        } else if (code === 'dismissed') {
+          setStatus('Разрешение не выдано. Нажмите «Включить уведомления» и выберите «Разрешить».', 'err');
+        } else if (code === 'bad-key') {
+          setStatus('Ссылка повреждена: нет ключа Релея. Откройте эту страницу заново кнопкой в Релее.', 'err');
+        } else {
+          setStatus('Не удалось включить уведомления: ' + (err && err.message ? err.message : 'неизвестная ошибка') + '. Проверьте интернет и попробуйте ещё раз.', 'err');
+        }
+      }
+    }
+
+    async function doUnsubscribe() {
+      goBtn.disabled = true;
+      try {
+        setStatus('Отключаем уведомления…');
+        var reg = await navigator.serviceWorker.getRegistration('./');
+        var sub = reg ? await reg.pushManager.getSubscription() : null;
+        var endpoint = sub ? sub.endpoint : '';
+        if (sub) await sub.unsubscribe();
+        setStatus('Уведомления отключены.', 'ok');
+        if (back) returnTo(back, 'push_off', encodeURIComponent(endpoint || '1'));
+      } catch (err) {
+        goBtn.disabled = false;
+        setStatus('Не удалось отключить уведомления: ' + (err && err.message ? err.message : 'ошибка') + '.', 'err');
+      }
+    }
+
+    if (!back) {
+      titleEl.textContent = 'Откройте эту страницу из Релея';
+      leadEl.textContent = 'На телефоне откройте страницу Релея (адрес вида http://192.168.x.x:8765) и нажмите там «Уведомления при паузе». Эта страница откроется сама с нужными параметрами.';
+      return;
+    }
+
+    if (action === 'unsubscribe') {
+      titleEl.textContent = 'Отключить уведомления';
+      leadEl.textContent = 'Уведомления о паузе на компьютере больше не будут приходить на этот телефон.';
+      goBtn.textContent = 'Отключить уведомления';
+      goBtn.hidden = false;
+      goBtn.addEventListener('click', doUnsubscribe);
+      return;
+    }
+
+    if (!pk) {
+      setStatus('Ссылка неполная: нет ключа Релея. Вернитесь в Релей и нажмите «Уведомления при паузе» ещё раз.', 'err');
+      return;
+    }
+
+    goBtn.hidden = false;
+    goBtn.addEventListener('click', doSubscribe);
+    if (Notification.permission === 'denied') {
+      setStatus('Уведомления для этого сайта заблокированы в настройках Chrome. Разрешите их (значок слева от адреса → Разрешения → Уведомления) и нажмите кнопку.', 'err');
+    } else if (Notification.permission === 'granted') {
+      doSubscribe();
+    }
+  })();
+  </script>
+</body>
+</html>
